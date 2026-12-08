@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "conversation-analytics-platform"
+version = "0.1.0"
+description = "Local conversational analytics platform"
+requires-python = ">=3.11"
+dependencies = [
+    "confluent-kafka>=2.6,<3",
+    "fastapi>=0.115,<1",
+    "prometheus-client>=0.21,<1",
+    "pydantic>=2.9,<3",
+    "uvicorn[standard]>=0.32,<1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx>=0.27,<1",
+    "pytest>=8.3,<9",
+]
+analytics = [
+    "duckdb>=1.2,<2",
+    "pyarrow>=18,<25",
+]
+processing = [
+    "pyspark==3.5.3",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

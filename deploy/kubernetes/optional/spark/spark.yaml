@@ -1,0 +1,157 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: spark-metrics-config
+data:
+  metrics.properties: |
+    *.sink.prometheusServlet.class=org.apache.spark.metrics.sink.PrometheusServlet
+    *.sink.prometheusServlet.path=/metrics/prometheus
+    master.sink.prometheusServlet.path=/metrics/master/prometheus
+    applications.sink.prometheusServlet.path=/metrics/applications/prometheus
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: spark-master
+spec:
+  selector:
+    app: spark-master
+  ports:
+    - name: spark
+      port: 7077
+      targetPort: spark
+    - name: web
+      port: 8080
+      targetPort: web
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-master
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: spark-master
+  template:
+    metadata:
+      labels:
+        app: spark-master
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: spark-master
+          image: apache/spark:3.5.3
+          env:
+            - name: SPARK_MASTER_HOST
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          command:
+            - /opt/spark/bin/spark-class
+          args:
+            - org.apache.spark.deploy.master.Master
+            - --host
+            - $(SPARK_MASTER_HOST)
+            - --port
+            - "7077"
+            - --webui-port
+            - "8080"
+          ports:
+            - name: spark
+              containerPort: 7077
+            - name: web
+              containerPort: 8080
+          volumeMounts:
+            - name: metrics-config
+              mountPath: /opt/spark/conf/metrics.properties
+              subPath: metrics.properties
+              readOnly: true
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          readinessProbe:
+            tcpSocket:
+              port: spark
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: spark
+            periodSeconds: 20
+      volumes:
+        - name: metrics-config
+          configMap:
+            name: spark-metrics-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: spark-worker
+spec:
+  selector:
+    app: spark-worker
+  ports:
+    - name: web
+      port: 8081
+      targetPort: web
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: spark-worker
+  template:
+    metadata:
+      labels:
+        app: spark-worker
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: spark-worker
+          image: apache/spark:3.5.3
+          command:
+            - /opt/spark/bin/spark-class
+          args:
+            - org.apache.spark.deploy.worker.Worker
+            - spark://spark-master:7077
+            - --webui-port
+            - "8081"
+            - --cores
+            - "1"
+            - --memory
+            - 1g
+          ports:
+            - name: web
+              containerPort: 8081
+          volumeMounts:
+            - name: metrics-config
+              mountPath: /opt/spark/conf/metrics.properties
+              subPath: metrics.properties
+              readOnly: true
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1536Mi
+            limits:
+              cpu: "2"
+              memory: 2560Mi
+          readinessProbe:
+            tcpSocket:
+              port: web
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: web
+            periodSeconds: 20
+      volumes:
+        - name: metrics-config
+          configMap:
+            name: spark-metrics-config

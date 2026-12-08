@@ -1,0 +1,63 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: conversation-analytics-api
+spec:
+  selector:
+    app: conversation-analytics-api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: conversation-analytics-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: conversation-analytics-api
+  template:
+    metadata:
+      labels:
+        app: conversation-analytics-api
+    spec:
+      containers:
+        - name: api
+          image: conversation-analytics-api:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: redpanda:9092
+            - name: KAFKA_TOPIC
+              value: conversation-events
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 5
+            failureThreshold: 12
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3

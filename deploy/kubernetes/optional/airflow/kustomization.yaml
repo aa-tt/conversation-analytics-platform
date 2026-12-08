@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: conversation-analytics
+resources:
+  - airflow.yaml
+configMapGenerator:
+  - name: airflow-dags
+    files:
+      - dags/spark_conversation_demo.py
+  - name: spark-demo-job
+    files:
+      - jobs/spark_demo.py
+    options:
+      disableNameSuffixHash: true
