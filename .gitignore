@@ -16,3 +16,6 @@ dist/
 
 # Private interview materials
 /private/
+
+# Local chat export
+/chat.json

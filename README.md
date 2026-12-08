@@ -39,13 +39,14 @@ pipeline roadmap, see [setup.md](setup.md). For the end-to-end flow, target
 Bronze/Silver/Gold design, and implementation status, see [design.md](design.md).
 
 Install Rancher Desktop and enable its Kubernetes cluster. For this 16 GB RAM
-machine, allocate at least 4 GB to the Kubernetes VM to run the default
-single-broker slice. Additional services are opt-in under
-`deploy/kubernetes/optional/`; see [setup.md](setup.md) for per-service
-commands, secrets, resource requirements, and pipeline limitations.
+machine, allocate at least 8 GB to the Kubernetes VM before starting the full
+local stack; it includes the optional services and can use substantial memory.
+See [setup.md](setup.md) for the one-time local Secret setup, resource
+requirements, and how to stop the stack without deleting persistent data.
 
-Build the image into Rancher Desktop's Kubernetes containerd namespace, then
-apply the manifests:
+After completing the one-time namespace and Secret setup in [setup.md](setup.md),
+build the image into Rancher Desktop's Kubernetes containerd namespace and
+apply the complete stack with one command:
 
 ```powershell
 nerdctl --namespace k8s.io build -t conversation-analytics-api:dev .
@@ -61,11 +62,14 @@ namespace, the Redpanda StatefulSet, and the API Deployment. To reset this
 local demo and its broker data, run
 `kubectl delete namespace conversation-analytics`.
 
-The default manifests start only Redpanda and the API. Optional manifests are
-available for Redpanda Console, PostgreSQL, Redis, SeaweedFS, Spark, Airflow,
-Prometheus, and Grafana. DuckDB and PySpark are libraries; Parquet and Iceberg
-are data/table formats. They belong in the processing job, not separate
-Kubernetes Deployments. The optional infrastructure does not imply the
+To stop the workloads while keeping the namespace and persistent data, run
+`kubectl -n conversation-analytics scale deployments,statefulsets --all --replicas=0; kubectl -n conversation-analytics delete jobs --all`.
+Reapply `kubectl apply -k deploy/kubernetes` to start the full stack again.
+
+The root Kustomize configuration deploys Redpanda, the API, Redpanda Console,
+PostgreSQL, Redis, SeaweedFS, Spark, Airflow, Prometheus, and Grafana together.
+DuckDB and PySpark are libraries; Parquet and Iceberg are data/table formats,
+not standalone Kubernetes Deployments. The infrastructure does not imply the
 full production pipeline has been implemented. The Airflow/Spark demo is a
 bounded Kafka consumer that prints an aggregation; it does not persist
 Bronze/Silver/Gold data or commit offsets.

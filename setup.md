@@ -18,8 +18,9 @@ this is a managed computer.
 
 Rancher Desktop's [Windows installation requirements](https://docs.rancherdesktop.io/getting-started/installation/#windows)
 recommend at least 8 GB RAM and 4 CPUs. This machine has 16 GB RAM and about
-109 GB free disk, so start with the small stack in this guide rather than
-installing every planned service at once.
+109 GB free disk. The single deployment command in this guide starts all
+currently manifested services; allocate up to 8 GB to Rancher Desktop and
+monitor Windows memory and disk usage.
 
 ## 2. Install WSL 2
 
@@ -86,9 +87,9 @@ More detail: [Microsoft's WSL installation guide](https://learn.microsoft.com/en
 
    Apply changes from PowerShell with `wsl --shutdown`; this stops all WSL
    distributions, including Rancher Desktop, so start Rancher Desktop again
-   afterward. Leave enough memory for Windows and avoid starting all optional
-   services or Spark jobs together. Leave disk allocation sufficient for the
-   5 GiB broker volume, Kubernetes images, and application images.
+   afterward. Leave enough memory for Windows; the complete service stack and
+   Spark jobs can be demanding together. Leave disk allocation sufficient for
+   the 5 GiB broker volume, Kubernetes images, and application images.
 8. Wait until Rancher Desktop reports Kubernetes as running.
 
 Rancher Desktop installs supporting tools including `kubectl` and `nerdctl`.
@@ -178,36 +179,67 @@ This does not change the machine-wide execution policy. You can also skip
 activation and run `.\.venv\Scripts\python.exe -m pip ...` and
 `.\.venv\Scripts\python.exe -m pytest`.
 
-## 5. Build and deploy the current API and broker
+## 5. Build and deploy the complete local stack
 
 Make sure Rancher Desktop is running and `kubectl config current-context`
-returns `rancher-desktop`. From the project root, build the API image into the
-Kubernetes container image store and deploy the manifests:
+returns `rancher-desktop`. The root Kustomize configuration includes the core
+API and Redpanda resources plus every currently manifested service under
+`deploy/kubernetes/optional/`. Create the namespace and its local-only Secrets
+once before the first deployment; do not commit or share the generated
+credentials:
+
+```powershell
+$Namespace = "conversation-analytics"
+if (-not (kubectl get namespace $Namespace --ignore-not-found -o name)) {
+    kubectl create namespace $Namespace
+}
+
+$seaweedfsSecret = [guid]::NewGuid().ToString("N")
+kubectl -n $Namespace create secret generic seaweedfs-s3-credentials `
+    --from-literal=access-key=localadmin `
+    --from-literal="secret-key=$seaweedfsSecret"
+
+$postgresPassword = [guid]::NewGuid().ToString("N")
+kubectl -n $Namespace create secret generic postgres-credentials `
+    --from-literal=username=conversation_analytics `
+    --from-literal="password=$postgresPassword"
+
+$grafanaPassword = [guid]::NewGuid().ToString("N")
+kubectl -n $Namespace create secret generic grafana-credentials `
+    --from-literal=admin-user=localadmin `
+    --from-literal="admin-password=$grafanaPassword"
+Write-Host "Grafana username: localadmin"
+Write-Host "Grafana password: $grafanaPassword"
+```
+
+On later deployments, keep the existing Secrets and skip the `create secret`
+commands. Build the API image, then deploy the **entire stack with this single
+apply command**:
 
 ```powershell
 nerdctl --namespace k8s.io build -t conversation-analytics-api:dev .
 kubectl apply -k deploy/kubernetes
-kubectl -n conversation-analytics get pods
 ```
 
-Wait for the broker and API to become ready:
+Wait for the main services to become ready:
 
 ```powershell
-kubectl -n conversation-analytics wait --for=condition=Ready pod -l app=redpanda --timeout=180s
-kubectl -n conversation-analytics wait --for=condition=Available deployment/conversation-analytics-api --timeout=180s
+kubectl -n $Namespace get pods -o wide
+kubectl -n $Namespace rollout status statefulset/redpanda --timeout=300s
+kubectl -n $Namespace rollout status deployment/conversation-analytics-api --timeout=180s
+kubectl -n $Namespace rollout status statefulset/airflow --timeout=600s
 ```
 
-If either command times out, inspect the pod state and logs before retrying:
+If a workload does not become ready, inspect pod events and logs before
+reapplying:
 
 ```powershell
-kubectl -n conversation-analytics get pods -o wide
-kubectl -n conversation-analytics describe pods
-kubectl -n conversation-analytics logs statefulset/redpanda
-kubectl -n conversation-analytics logs deployment/conversation-analytics-api
+kubectl -n $Namespace get pods -o wide
+kubectl -n $Namespace describe pods
+kubectl -n $Namespace get events --sort-by=.lastTimestamp
 ```
 
-Forward the API service to localhost. Keep this PowerShell window open while
-using the API:
+Port-forward the API when you need to use it. Keep this PowerShell window open:
 
 ```powershell
 kubectl -n conversation-analytics port-forward service/conversation-analytics-api 8000:8000
@@ -242,15 +274,16 @@ Invoke-RestMethod `
 The API responds with `202 Accepted` after Redpanda acknowledges the event.
 An invalid event returns `422`; a broker publishing failure returns `503`.
 Prometheus-format API metrics are available at
-`http://localhost:8000/metrics`. Redpanda Console and the Prometheus/Grafana
-monitoring integration are available in the optional resources below.
+`http://localhost:8000/metrics`. Redpanda Console and Prometheus/Grafana are
+also deployed by the same root apply command; see the access instructions
+below.
 
-## 6. Start optional storage, processing, and monitoring services
+## 6. Access the deployed services
 
-These manifests are opt-in; the default `kubectl apply -k deploy/kubernetes`
-continues to start only Redpanda and the API. Individual service manifests are
-under `deploy/kubernetes/optional/`. Apply the base stack first so the
-`conversation-analytics` namespace exists.
+All components described below are included in
+`kubectl apply -k deploy/kubernetes`; do not apply the base and optional
+Kustomizations separately. The optional directory is retained to organize
+service manifests, but the root Kustomization deploys those resources together.
 
 ### Redpanda Console (topics and broker status)
 
@@ -259,8 +292,6 @@ API on port `9644` inside the cluster. Redpanda Console uses both APIs to show
 topics, messages, consumer groups, and broker information.
 
 ```powershell
-kubectl apply -k deploy/kubernetes
-kubectl apply -k deploy/kubernetes/optional/redpanda-console
 kubectl -n conversation-analytics rollout status deployment/redpanda-console --timeout=180s
 kubectl -n conversation-analytics port-forward service/redpanda-console 8082:8080
 ```
@@ -271,18 +302,11 @@ reachable only through the port-forward; do not expose it publicly.
 ### SeaweedFS (S3-compatible object storage)
 
 The MinIO image registry returned `401 Unauthorized` in this environment, so
-the optional stack uses SeaweedFS 4.56 instead. Create local S3 credentials,
-then deploy its single-node master, volume server, filer, and S3 gateway:
+the stack uses SeaweedFS 4.56. The root Kustomize deployment starts its
+single-node master, volume server, filer, and S3 gateway. Its Secret was created
+in the initial setup section.
 
 ```powershell
-$seaweedfsSecret = [guid]::NewGuid().ToString("N")
-kubectl -n conversation-analytics create secret generic seaweedfs-s3-credentials `
-    --from-literal=access-key=localadmin `
-    --from-literal="secret-key=$seaweedfsSecret"
-Write-Host "SeaweedFS S3 access key: localadmin"
-Write-Host "SeaweedFS S3 secret key: $seaweedfsSecret"
-
-kubectl apply -k deploy/kubernetes/optional/seaweedfs
 kubectl -n conversation-analytics rollout status statefulset/seaweedfs --timeout=180s
 ```
 
@@ -318,18 +342,10 @@ Deleting the PVC permanently deletes local object data.
 
 ### PostgreSQL
 
-Create a local-only Kubernetes Secret and deploy the single-node PostgreSQL
-StatefulSet:
+The root Kustomize deployment starts the single-node PostgreSQL StatefulSet.
+Its local-only credential Secret was created in the initial setup section.
 
 ```powershell
-$postgresPassword = [guid]::NewGuid().ToString("N")
-kubectl -n conversation-analytics create secret generic postgres-credentials `
-    --from-literal=username=conversation_analytics `
-    --from-literal="password=$postgresPassword"
-Write-Host "PostgreSQL username: conversation_analytics"
-Write-Host "PostgreSQL password: $postgresPassword"
-
-kubectl apply -k deploy/kubernetes/optional/postgres
 kubectl -n conversation-analytics rollout status statefulset/postgres --timeout=180s
 ```
 
@@ -346,10 +362,9 @@ kubectl -n conversation-analytics delete secret postgres-credentials
 
 ### Redis
 
-Apply the optional single-node Redis StatefulSet:
+The root Kustomize deployment starts the single-node Redis StatefulSet:
 
 ```powershell
-kubectl apply -k deploy/kubernetes/optional/redis
 kubectl -n conversation-analytics rollout status statefulset/redis --timeout=180s
 ```
 
@@ -365,10 +380,9 @@ kubectl -n conversation-analytics delete pvc data-redis-0
 
 ### Spark (standalone development cluster)
 
-Apply the Spark master and one worker:
+The root Kustomize deployment starts the Spark master and one worker:
 
 ```powershell
-kubectl apply -k deploy/kubernetes/optional/spark
 kubectl -n conversation-analytics rollout status deployment/spark-master --timeout=180s
 kubectl -n conversation-analytics rollout status deployment/spark-worker --timeout=180s
 ```
@@ -397,10 +411,9 @@ available only while Spark jobs are running.
 
 ### Airflow (single-node development instance)
 
-Apply the optional Airflow StatefulSet:
+The root Kustomize deployment starts the Airflow StatefulSet:
 
 ```powershell
-kubectl apply -k deploy/kubernetes/optional/airflow
 kubectl -n conversation-analytics rollout status statefulset/airflow --timeout=600s
 ```
 
@@ -467,21 +480,13 @@ Airflow's local database across pod recreation.
 
 ### Prometheus and Grafana
 
-Create a generated Grafana admin password, then apply monitoring resources.
+The Grafana credential Secret is created in the initial setup section.
 Prometheus scrapes the API `/metrics`, Redpanda `/public_metrics`, and Spark
 master/worker metrics endpoints every 15 seconds. Grafana is provisioned with
 Prometheus as its default data source, so these metrics are available in
 Explore.
 
 ```powershell
-$grafanaPassword = [guid]::NewGuid().ToString("N")
-kubectl -n conversation-analytics create secret generic grafana-credentials `
-    --from-literal=admin-user=localadmin `
-    --from-literal="admin-password=$grafanaPassword"
-Write-Host "Grafana username: localadmin"
-Write-Host "Grafana password: $grafanaPassword"
-
-kubectl apply -k deploy/kubernetes/optional/observability
 kubectl -n conversation-analytics rollout status deployment/prometheus --timeout=180s
 kubectl -n conversation-analytics rollout status deployment/grafana --timeout=180s
 ```
@@ -525,22 +530,17 @@ kubectl delete -k deploy/kubernetes/optional/observability
 kubectl -n conversation-analytics delete secret grafana-credentials
 ```
 
-### Start the complete currently-manifested stack
-
-After creating `seaweedfs-s3-credentials`, `grafana-credentials`, and
-`postgres-credentials`, apply the base stack and then the optional overlay:
+### Check the complete stack
 
 ```powershell
-kubectl apply -k deploy/kubernetes
-kubectl apply -k deploy/kubernetes/optional
 kubectl -n conversation-analytics get pods
 ```
 
-This starts every optional service and can consume substantial RAM; prefer
-the individual component commands above. There is no application integration
-or pipeline job for these optional dependencies yet. Iceberg is a table
-format/catalog integration, not an interchangeable stand-alone service; add a
-catalog when the Iceberg data path is implemented.
+The single root apply command starts every currently manifested service and
+can consume substantial RAM. There is no application integration or pipeline
+job for several of these services yet. Iceberg is a table format/catalog
+integration, not an interchangeable stand-alone service; add a catalog when
+the Iceberg data path is implemented.
 
 ### Inspect or stop the deployment
 
@@ -552,20 +552,24 @@ kubectl -n conversation-analytics get all
 kubectl -n conversation-analytics get pvc
 ```
 
-Stop only the API while preserving the broker and its data:
+Stop the project workloads with one PowerShell command line while preserving
+Kubernetes resources, Secrets, and persistent volume claims:
 
 ```powershell
-kubectl -n conversation-analytics scale deployment/conversation-analytics-api --replicas=0
+kubectl -n conversation-analytics scale deployments,statefulsets --all --replicas=0; kubectl -n conversation-analytics delete jobs --all
 ```
 
-Restart the API:
+This scales Deployments and StatefulSets to zero and deletes any batch Jobs
+(including an active Spark demo Job). Pods may take a short time to terminate.
+Port-forwards will close as their pods stop. Persistent data in PVCs is kept.
+To start the stack again, reapply the same root Kustomization:
 
 ```powershell
-kubectl -n conversation-analytics scale deployment/conversation-analytics-api --replicas=1
+kubectl apply -k deploy/kubernetes
 ```
 
-To remove the entire demo, including the broker volume claim and its local
-events, delete the namespace:
+To remove the entire demo and its local data, including persistent volume
+claims, delete the namespace instead. This is destructive:
 
 ```powershell
 kubectl delete namespace conversation-analytics

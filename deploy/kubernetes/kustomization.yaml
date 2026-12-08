@@ -5,3 +5,4 @@ resources:
   - namespace.yaml
   - redpanda.yaml
   - api.yaml
+  - optional
